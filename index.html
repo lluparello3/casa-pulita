@@ -533,8 +533,17 @@ function monthData(key){
   }
   return {comps, scores, counts, together, damage};
 }
-// punti attesi in un mese: le attività senza scadenza (es. cucinare) contano come una volta al giorno
-function expectedMonthly(){ return activeTasks().reduce((s,t) => s + t.points*30/(t.freqDays || 1), 0); }
+// punti attesi in un mese. Le attività senza scadenza (es. cucinare) contano come fatte 5 giorni su 7
+// (fino a novembre 2026 contavano ogni giorno: i mesi passati restano calcolati come allora)
+const freeRate = key => key >= '2026-12' ? 5/7 : 1;
+const taskMonthly = (t, key) => t.active === false ? 0 : t.points * 30 * (t.freqDays ? 1/t.freqDays : freeRate(key));
+function expectedMonthly(key = monthKey(Date.now()), tasks = S.tasks){ return tasks.reduce((s,t) => s + taskMonthly(t, key), 0); }
+function bossHp(key, tasks = S.tasks){
+  const s0 = keyToMs(key+'-01'), e0 = endOfMonth(s0);
+  const start = Math.min(Math.max(s0, S.config?.startedAt || s0), e0 - DAY);
+  const active = Math.max(DAY, effElapsed(start, e0));
+  return Math.max(10, Math.round(expectedMonthly(key, tasks)*settings().bossDifficulty*active/(e0-s0)));
+}
 function bossOf(key){ const [y,m] = key.split('-').map(Number); return BOSSES[bossIndex(y, m)]; }
 function bossInfo(key){
   const b = bossOf(key);
@@ -543,7 +552,7 @@ function bossInfo(key){
   // il primo mese (e i giorni di vacanza) rendono il boss più debole in proporzione
   const start = Math.min(Math.max(s0, S.config?.startedAt || s0), e0 - DAY);
   const active = Math.max(DAY, effElapsed(start, e0));
-  const hp = Math.max(10, Math.round(expectedMonthly()*settings().bossDifficulty*active/(e0-s0)));
+  const hp = bossHp(key);
   return {...b, weak, start, end:e0, active, hp};
 }
 function bossDefeatDay(key){
@@ -1179,6 +1188,8 @@ function viewAdmin(){
       <div class="kv"><span>Troppo presto (prima del ${Math.round(set.earlyThreshold*100)}% del periodo)</span><b>vale ${Math.round(set.earlyMult*100)}%</b></div>
       <div class="kv"><span>Bonus ritardo massimo</span><b>+${Math.round(set.overdueMaxBonus*100)}%</b></div>
       <div class="kv"><span>Vita del boss</span><b>${Math.round(set.bossDifficulty*100)}% di ${Math.round(exp)} pt attesi</b></div>
+      <div class="kv"><span>Boss di questo mese</span><b>${bossInfo(monthKey(Date.now())).hp} HP</b></div>
+      <div class="kv"><span>Attività senza scadenza</span><b>${freeRate(monthKey(Date.now())) < 1 ? 'contano 5 giorni su 7' : 'ogni giorno (da dicembre 5 su 7)'}</b></div>
       <div class="kv" style="border:0"><span>Danno sul punto debole</span><b>×${set.weaknessMult}</b></div>
     </div>
 
@@ -1310,9 +1321,25 @@ function editTask(id){
         : `<input name="cf_${esc(cf.key)}" type="${cf.type==='number'?'number':'text'}" step="any" value="${esc(t.custom?.[cf.key] ?? '')}">`}`).join('')}
       <div class="switch mt"><span><b>Nessuna penalità se fatta in anticipo</b> <span class="tiny muted">(per le cose che vanno fatte quando servono)</span></span><input type="checkbox" name="noEarlyMalus" ${t.noEarlyMalus?'checked':''}></div>
       <div class="switch"><span><b>Attiva</b> <span class="tiny muted">(se spenta non compare e non conta)</span></span><input type="checkbox" name="active" ${t.active!==false?'checked':''}></div>
+      <div class="banner-pause mt" id="hpImpact" style="margin-bottom:0"></div>
       <button class="btn primary block mt">Salva</button>
       ${id ? `<button type="button" class="btn danger block mt" data-act="askdeltask" data-id="${esc(id)}">Elimina attività</button>` : ''}
     </form>`);
+  updateHpImpact($('#taskForm'));
+}
+/* quanto cambia la vita del boss del mese con la modifica in corso */
+function taskFromForm(f){
+  const v = Object.fromEntries(new FormData(f)), mul = {d:1, w:7, m:30}[v.fu];
+  return {freqDays: v.fu==='none' ? null : Math.max(1, Math.round((+v.fn||1)*mul)), points:+v.points||0, active:!!f.elements.active.checked};
+}
+function hpDelta(tasksAfter){ const key = monthKey(Date.now()); return bossHp(key, tasksAfter) - bossHp(key); }
+function updateHpImpact(f){
+  const box = $('#hpImpact'); if (!f || !box) return;
+  const id = f.dataset.id, nt = {...(S.tasks.find(t => t.id === id) || {id:'__new'}), ...taskFromForm(f)};
+  const after = id ? S.tasks.map(t => t.id === id ? nt : t) : [...S.tasks, nt];
+  const cur = bossInfo(monthKey(Date.now())).hp, d = hpDelta(after);
+  box.innerHTML = `<span style="font-size:22px">${bossOf(monthKey(Date.now())).emoji}</span><div>Vita del boss di questo mese: <b>${cur} HP</b>${d ? ` → <b>${cur+d} HP</b> <span style="color:${d>0?'var(--bad)':'var(--good)'}">(${d>0?'+':''}${d})</span>` : ' · nessun cambiamento'}
+    <div class="tiny muted">Più punti o più frequenza = boss più forte.</div></div>`;
 }
 function editSettings(){
   const s = settings();
@@ -1450,7 +1477,7 @@ document.addEventListener('click', e => {
     case 'askdelpause': confirmBox('Eliminare questa pausa?', 'delpause', id, 'Elimina'); break;
     case 'delpause': store.commit([{type:'set', col:'config', id:'main', data:{pauses:pauses().filter(p => p.id !== id)}, merge:true}]); closeModal(); break;
     case 'edittask': editTask(id); break;
-    case 'askdeltask': confirmBox('Eliminare questa attività? Lo storico dei punti resta.', 'deltask', id, 'Elimina'); break;
+    case 'askdeltask': { const d = hpDelta(S.tasks.filter(t => t.id !== id)); confirmBox(`Eliminare questa attività? Lo storico dei punti resta.${d ? ` La vita del boss di questo mese cambia di ${d} HP.` : ''}`, 'deltask', id, 'Elimina'); break; }
     case 'deltask': store.commit([{type:'delete', col:'tasks', id}]); closeModal(); toast('Eliminata'); break;
     case 'editsettings': editSettings(); break;
     case 'defaults': store.commit([{type:'set', col:'config', id:'main', data:{settings:DEFAULT_SETTINGS}, merge:true}]); closeModal(); toast('Regole ripristinate'); break;
@@ -1470,10 +1497,12 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('input', e => {
+  if (e.target.form?.id === 'taskForm') updateHpImpact(e.target.form);
   if (e.target.id === 'taskSearch'){ S.q = e.target.value; const l = $('#todoList'); if (l) l.innerHTML = todoList();
     e.target.parentElement.querySelector('.clr').classList.toggle('hide', !S.q); }
 });
 document.addEventListener('change', e => {
+  if (e.target.form?.id === 'taskForm') setTimeout(() => updateHpImpact(e.target.form));
   if (e.target.name === 'fu'){ const n = e.target.form.fn; n.disabled = e.target.value === 'none'; if (!n.disabled && !n.value) n.value = 1; }
 });
 function authError(err){
@@ -1522,8 +1551,9 @@ document.addEventListener('submit', e => {
     const data = {...old, name:v.name.trim(), category:v.category.trim(), freqDays: v.fu==='none' ? null : Math.max(1, Math.round(+v.fn*mul)),
       points:+v.points, active:!!f.elements.active.checked, noEarlyMalus:!!f.elements.noEarlyMalus.checked, custom, lastDoneAt:last, order: old.order ?? S.tasks.length};
     delete data.id;
+    const d = hpDelta(f.dataset.id ? S.tasks.map(t => t.id === f.dataset.id ? {...t, ...data} : t) : [...S.tasks, {id, ...data}]);
     store.commit([{type:'set', col:'tasks', id, data}]).catch(err => toast('⚠️ '+err.message));
-    closeModal(); toast('Salvata ✅');
+    closeModal(); toast(`Salvata ✅${d ? ` · boss ${d>0?'+':''}${d} HP` : ''}`);
   }
   if (f.id === 'settingsForm'){
     const s = {}; Object.keys(DEFAULT_SETTINGS).forEach(k => s[k] = +v[k]);
