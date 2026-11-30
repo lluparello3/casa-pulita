@@ -1133,6 +1133,42 @@ function viewPrizes(){
     <div class="chips">${[['all','Tutti'],['near','Quasi fatti'],['todo','Da sbloccare'],['done','Sbloccati']].map(([k,l]) => `<button class="chip ${flt===k?'on':''}" data-act="achfilter" data-v="${k}">${l}</button>`).join('')}</div>
     ${html || '<p class="muted center">Niente da mostrare con questo filtro.</p>'}`;
 }
+/* prossimi boss: il primo si rivela man mano che passa il mese, gli altri due restano misteriosi */
+const shiftMonth = (key, n) => { const [y,m] = key.split('-').map(Number); return monthKey(new Date(y, m-1+n, 1).getTime()); };
+function strHash(str){ let h = 2166136261; for (const c of str){ h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+function maskName(name, p){
+  const chars = [...name], idx = chars.map((c,i) => i).filter(i => /[\p{L}\p{N}]/u.test(chars[i]));
+  // ordine di rivelazione fisso ma "casuale" per ogni boss
+  const order = idx.sort((a,b) => (strHash(name+a) % 997) - (strHash(name+b) % 997));
+  const shown = new Set(order.slice(0, Math.floor(order.length * p)));
+  return chars.map((c,i) => idx.includes(i) && !shown.has(i) ? '_' : c).join('');
+}
+function bossTeaser(){
+  const now = Date.now(), key = monthKey(now), s0 = startOfMonth(now), e0 = endOfMonth(now);
+  const p = Math.min(1, Math.max(0, (now - s0) / (e0 - s0)));
+  const pct = Math.floor(p * 100), daysTo = Math.ceil((e0 - now) / DAY);
+  const n1 = shiftMonth(key, 1), b = bossOf(n1);
+  const clue = (ok, label, val) => `<div class="kv"><span>${label}</span><b>${ok ? val : '🔒 ' + '???'}</b></div>`;
+  const mystery = k => { const x = bossOf(k);
+    return `<div class="log"><div class="em" style="font-size:30px;filter:brightness(0) blur(10px);opacity:.5">${x.emoji}</div>
+      <div class="grow"><div class="t">${monthName(k)}</div><div class="d">??? · punto debole sconosciuto</div></div><span class="pill">🔒</span></div>`; };
+  return `<div class="card"><h2>🔮 Prossimi boss</h2>
+    <div class="row">
+      <div style="font-size:58px;line-height:1;filter:blur(${((1-p)*9).toFixed(1)}px) brightness(${(0.08 + 0.92*p*p).toFixed(2)}) grayscale(${(1-p).toFixed(2)});transition:filter .6s">${b.emoji}</div>
+      <div class="grow"><div class="sub tiny" style="font-weight:800;letter-spacing:.04em;text-transform:uppercase">${monthName(n1)} · ${daysTo <= 1 ? 'arriva domani!' : `arriva tra ${daysTo} giorni`}</div>
+        <h2 style="margin:2px 0 0;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:17px;letter-spacing:.06em">${esc(p >= 0.9 ? b.name : maskName(b.name, p))}</h2></div>
+    </div>
+    <div class="row between tiny mt" style="font-weight:800"><span>Indizi rivelati</span><span>${pct}%</span></div>
+    <div class="bar" style="height:8px"><i style="width:${pct}%;background:linear-gradient(90deg,var(--boss),#ffc54d)"></i></div>
+    <div class="mt">
+      ${clue(p >= 0.33, 'Punto debole', esc(b.weak))}
+      ${clue(p >= 0.66, 'Ultime parole', `“${esc(b.taunt)}”`)}
+      ${clue(p >= 0.9, 'Nome completo', esc(b.name))}
+    </div>
+    <div class="mt">${mystery(shiftMonth(key, 2))}${mystery(shiftMonth(key, 3))}</div>
+    <p class="tiny muted" style="margin-bottom:0">Ogni giorno del mese si scopre un indizio in più: punto debole al 33%, frase al 66%, nome al 90%.</p>
+  </div>`;
+}
 function viewRank(){
   const now = Date.now(), key = monthKey(now), d = monthData(key);
   const log = [...S.completions].sort((a,b) => b.at - a.at).slice(0,60);
@@ -1154,6 +1190,7 @@ function viewRank(){
           <span class="pill ${m.bossDefeated?'ok':'late'}">${esc(m.bossEmoji||'')} ${m.bossDefeated?'sconfitto':'è scappato'}</span></div>`; }).join('')
         : `<p class="muted tiny">Il primo vincitore verrà proclamato all'inizio del mese prossimo.</p>`}
     </div>
+    ${bossTeaser()}
     <div class="card"><h2>🧾 Registro</h2>
       <p class="tiny muted" style="margin-top:-4px">Le voci degli ultimi 7 giorni si possono modificare o eliminare con ✏️.</p>
       ${log.length ? log.map(c => `<div class="log"><div class="em">${isReset(c) ? '🔄' : (c.byUids||[]).map(u => esc(pl(u).emoji)).join('')}</div>
